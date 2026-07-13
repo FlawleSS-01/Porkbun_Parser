@@ -93,6 +93,7 @@
     th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
     tbody tr:hover { background: rgba(255,255,255,0.02); }
     td.dom { font-family: "Consolas", monospace; }
+    .rowchk, #checkAll { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
     .tag { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 20px; display: inline-block; }
     .tag.available { color: var(--green); background: var(--green-bg); }
     .tag.taken { color: var(--red); background: var(--red-bg); }
@@ -151,11 +152,13 @@
           <label class="chk" style="margin-left:auto;">
             <input type="checkbox" id="onlyFree"> Только свободные
           </label>
+          <button class="btn secondary" id="copySelected">Скопировать выбранное</button>
           <button class="btn secondary" id="copyFree">Скопировать свободные</button>
         </div>
         <table>
           <thead>
             <tr>
+              <th style="width:36px;"><input type="checkbox" id="checkAll" title="Выбрать все"></th>
               <th>Домен</th>
               <th>Статус</th>
               <th>Цена (1-й год)</th>
@@ -163,7 +166,7 @@
             </tr>
           </thead>
           <tbody id="tbody">
-            <tr class="empty-row"><td colspan="4" class="empty">Результаты появятся здесь</td></tr>
+            <tr class="empty-row"><td colspan="5" class="empty">Результаты появятся здесь</td></tr>
           </tbody>
         </table>
       </div>
@@ -208,7 +211,8 @@
     }
 
     function clearTable() {
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="4" class="empty">Результаты появятся здесь</td></tr>';
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="5" class="empty">Результаты появятся здесь</td></tr>';
+      $("checkAll").checked = false;
       rows.clear();
       updateCounts();
       $("progress").style.width = "0%";
@@ -223,6 +227,7 @@
         tr = document.createElement("tr");
         tr.dataset.status = "pending";
         tr.innerHTML = `
+          <td><input type="checkbox" class="rowchk" data-domain="${domain}"></td>
           <td class="dom">${domain}</td>
           <td><span class="tag pending">проверка…</span></td>
           <td class="muted">—</td>
@@ -238,17 +243,17 @@
       tr.dataset.status = res.status;
       const tds = tr.children;
       if (res.status === "available") {
-        tds[1].innerHTML = `<span class="tag available">свободен</span>${res.premium ? ' <span class="tag error">premium</span>' : ''}`;
-        tds[2].innerHTML = res.price ? `$${res.price}` : `<span class="muted">уточняю…</span>`;
-        tds[3].innerHTML = `<a class="buy" target="_blank" href="https://porkbun.com/checkout/search?q=${encodeURIComponent(res.domain)}">Купить →</a>`;
+        tds[2].innerHTML = `<span class="tag available">свободен</span>${res.premium ? ' <span class="tag error">premium</span>' : ''}`;
+        tds[3].innerHTML = res.price ? `$${res.price}` : `<span class="muted">уточняю…</span>`;
+        tds[4].innerHTML = `<a class="buy" target="_blank" href="https://porkbun.com/checkout/search?q=${encodeURIComponent(res.domain)}">Купить →</a>`;
       } else if (res.status === "taken") {
-        tds[1].innerHTML = `<span class="tag taken">занят</span>`;
-        tds[2].innerHTML = `<span class="muted">—</span>`;
+        tds[2].innerHTML = `<span class="tag taken">занят</span>`;
         tds[3].innerHTML = `<span class="muted">—</span>`;
+        tds[4].innerHTML = `<span class="muted">—</span>`;
       } else {
-        tds[1].innerHTML = `<span class="tag error">ошибка</span>`;
-        tds[2].innerHTML = `<span class="muted" title="${(res.message||'').replace(/"/g,'')}">${res.message || "—"}</span>`;
-        tds[3].innerHTML = `<span class="muted">—</span>`;
+        tds[2].innerHTML = `<span class="tag error">ошибка</span>`;
+        tds[3].innerHTML = `<span class="muted" title="${(res.message||'').replace(/"/g,'')}">${res.message || "—"}</span>`;
+        tds[4].innerHTML = `<span class="muted">—</span>`;
       }
       applyFilter();
       updateCounts();
@@ -301,10 +306,10 @@
       if (!tr || tr.dataset.status !== "available") return;
       const tds = tr.children;
       if (res.status === "available" && res.price) {
-        tds[1].innerHTML = `<span class="tag available">свободен</span>${res.premium ? ' <span class="tag error">premium</span>' : ''}`;
-        tds[2].innerHTML = `$${res.price}`;
+        tds[2].innerHTML = `<span class="tag available">свободен</span>${res.premium ? ' <span class="tag error">premium</span>' : ''}`;
+        tds[3].innerHTML = `$${res.price}`;
       } else {
-        tds[2].innerHTML = `<span class="muted">цена н/д</span>`;
+        tds[3].innerHTML = `<span class="muted">цена н/д</span>`;
       }
     }
 
@@ -382,6 +387,21 @@
       if (!free.length) { $("status").textContent = "Свободных пока нет"; return; }
       navigator.clipboard.writeText(free.join("\n"));
       $("status").textContent = `Скопировано ${free.length} свободных доменов`;
+    });
+
+    // Выбрать все — только среди видимых строк (с учётом фильтра).
+    $("checkAll").addEventListener("change", (e) => {
+      document.querySelectorAll("#tbody .rowchk").forEach(cb => {
+        const tr = cb.closest("tr");
+        if (tr && tr.style.display !== "none") cb.checked = e.target.checked;
+      });
+    });
+
+    $("copySelected").addEventListener("click", () => {
+      const selected = [...document.querySelectorAll("#tbody .rowchk:checked")].map(cb => cb.dataset.domain);
+      if (!selected.length) { $("status").textContent = "Ничего не выбрано"; return; }
+      navigator.clipboard.writeText(selected.join("\n"));
+      $("status").textContent = `Скопировано ${selected.length} выбранных доменов`;
     });
   </script>
 </body>
