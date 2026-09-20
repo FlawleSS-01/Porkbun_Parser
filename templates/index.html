@@ -127,7 +127,7 @@
             <label style="margin-bottom:6px;">Зоны</label>
             <div class="tlds" id="tlds">
               {% for tld in default_tlds %}
-              <label class="chk"><input type="checkbox" value="{{ tld }}" checked> .{{ tld }}</label>
+              <label class="chk"><input type="checkbox" value="{{ tld }}"{% if tld in prechecked_tlds %} checked{% endif %}> .{{ tld }}</label>
               {% endfor %}
             </div>
           </div>
@@ -136,6 +136,7 @@
         <div class="row">
           <button class="btn" id="run">Проверить</button>
           <button class="btn secondary" id="stop" disabled>Стоп</button>
+          <button class="btn secondary" id="hyphenate" title="Добавить варианты брендов с дефисом между буквами и цифрами">Через тире</button>
           <button class="btn secondary" id="clear">Очистить</button>
           <span class="status-line" id="status"></span>
         </div>
@@ -178,10 +179,39 @@
     const tbody = $("tbody");
     let running = false;
     let stopFlag = false;
+    let runToken = 0;          // увеличивается на каждый запуск/стоп, обесценивает старый прогон
+    let abortCtl = null;       // прерывает висящие fetch
+    const sleepWakers = new Set(); // будильники для пауз между запросами
     const rows = new Map();
 
     // Porkbun лимитит проверку доменов ~1 раз в 10 секунд, поэтому пауза между запросами.
     const REQUEST_DELAY = 10500;
+
+    function setBusy(busy) {
+      running = busy;
+      $("run").disabled = busy;
+      $("stop").disabled = !busy;
+    }
+
+    // Пауза, которую можно прервать кнопкой «Стоп».
+    function sleep(ms) {
+      return new Promise(resolve => {
+        if (stopFlag) return resolve();
+        const waker = () => { clearTimeout(timer); sleepWakers.delete(waker); resolve(); };
+        const timer = setTimeout(waker, ms);
+        sleepWakers.add(waker);
+      });
+    }
+
+    function hardStop() {
+      if (!running) return;
+      stopFlag = true;
+      runToken++;                       // прогон, который ещё крутится, больше ничего не рисует
+      if (abortCtl) abortCtl.abort();   // рвём текущий запрос к Porkbun/RDAP
+      [...sleepWakers].forEach(w => w());
+      setBusy(false);
+      $("status").textContent = "Остановлено";
+    }
 
     function fmtTime(sec) {
       sec = Math.max(0, Math.round(sec));
@@ -284,6 +314,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ brand, tld }),
+        signal: abortCtl ? abortCtl.signal : undefined,
       });
       const data = await r.json();
       if (!r.ok) return { domain: `${brand}.${tld}`, status: "error", message: data.error || "ошибка" };
@@ -295,6 +326,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ brand, tld }),
+        signal: abortCtl ? abortCtl.signal : undefined,
       });
       const data = await r.json();
       if (!r.ok) return { status: "error", message: data.error || "ошибка" };
@@ -321,8 +353,10 @@
       if (!tlds.length) { $("status").textContent = "Выбери хотя бы одну зону"; return; }
 
       clearTable();
-      running = true; stopFlag = false;
-      $("run").disabled = true; $("stop").disabled = false;
+      stopFlag = false;
+      abortCtl = new AbortController();
+      const myToken = ++runToken;
+      setBusy(true);
 
       const jobs = [];
       for (const b of brands) for (const t of tlds) jobs.push([b, t]);
@@ -339,9 +373,11 @@
           const [b, t] = jobs[idx++];
           try {
             const res = await checkOne(b, t);
+            if (myToken !== runToken) return;
             renderResult(res);
             if (res.status === "available") available.push([b, t, `${b}.${t}`]);
           } catch (e) {
+            if (myToken !== runToken) return;
             renderResult({ domain: `${b}.${t}`, status: "error", message: String(e) });
           }
           done++;
@@ -352,36 +388,60 @@
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
 
       // --- Фаза 2: цены с Porkbun только для свободных (медленный лимит) ---
-      if (!stopFlag && available.length) {
+      if (!stopFlag && myToken === runToken && available.length) {
         let pd = 0;
         for (const [b, t, domain] of available) {
-          if (stopFlag) break;
+          if (stopFlag || myToken !== runToken) break;
           const left = available.length - pd;
           const eta = fmtTime((left * REQUEST_DELAY) / 1000);
           $("status").textContent = `Уточняю цены свободных… (${pd + 1}/${available.length}) · осталось ~${eta}`;
           try {
             const res = await fetchPrice(b, t);
+            if (myToken !== runToken) return;
             updatePrice(domain, res);
           } catch (e) {
+            if (myToken !== runToken) return;
             updatePrice(domain, { status: "error" });
           }
           pd++;
-          if (pd < available.length && !stopFlag) {
-            await new Promise(r => setTimeout(r, REQUEST_DELAY)); // лимит Porkbun ~1 запрос / 10 c
+          if (pd < available.length) {
+            await sleep(REQUEST_DELAY); // лимит Porkbun ~1 запрос / 10 c
           }
         }
       }
 
-      running = false;
-      $("run").disabled = false; $("stop").disabled = true;
-      $("status").textContent = stopFlag
-        ? `Остановлено`
-        : `Готово: проверено ${done} доменов, свободных ${available.length}`;
+      if (myToken !== runToken) return; // прогон отменён кнопкой «Стоп»
+      abortCtl = null;
+      setBusy(false);
+      $("status").textContent = `Готово: проверено ${done} доменов, свободных ${available.length}`;
     }
 
     $("run").addEventListener("click", run);
-    $("stop").addEventListener("click", () => { stopFlag = true; });
-    $("clear").addEventListener("click", () => { $("brands").value = ""; clearTable(); });
+    $("stop").addEventListener("click", hardStop);
+    $("clear").addEventListener("click", () => { hardStop(); $("brands").value = ""; clearTable(); });
+
+    // «Через тире»: f123 -> f-123, vv33 -> vv-33 (дефис на стыке букв и цифр).
+    function hyphenate(brand) {
+      return brand
+        .replace(/([a-z])(\d)/g, "$1-$2")
+        .replace(/(\d)([a-z])/g, "$1-$2");
+    }
+
+    $("hyphenate").addEventListener("click", () => {
+      const brands = parseBrands();
+      if (!brands.length) { $("status").textContent = "Сначала впиши бренды"; return; }
+
+      const existing = new Set(brands);
+      const added = [];
+      for (const b of brands) {
+        const h = hyphenate(b);
+        if (h !== b && !existing.has(h)) { existing.add(h); added.push(h); }
+      }
+      if (!added.length) { $("status").textContent = "Нечего добавлять через тире"; return; }
+
+      $("brands").value = [...brands, ...added].join("\n");
+      $("status").textContent = `Добавлено ${added.length} вариантов через тире`;
+    });
     $("copyFree").addEventListener("click", () => {
       const free = [...rows.entries()].filter(([, tr]) => tr.dataset.status === "available").map(([d]) => d);
       if (!free.length) { $("status").textContent = "Свободных пока нет"; return; }

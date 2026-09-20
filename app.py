@@ -12,7 +12,10 @@ API_KEY = os.getenv("PORKBUN_API_KEY", "").strip()
 SECRET_KEY = os.getenv("PORKBUN_SECRET_KEY", "").strip()
 API_BASE = "https://api.porkbun.com/api/json/v3"
 
-DEFAULT_TLDS = ["com", "net", "org", "bet"]
+DEFAULT_TLDS = ["com", "net", "org", "bet", "vip", "biz"]
+
+# Отмечены галочками при открытии страницы, остальные зоны включаются вручную.
+PRECHECKED_TLDS = ["com", "net", "org"]
 
 app = Flask(__name__)
 
@@ -51,6 +54,8 @@ RDAP_FALLBACK = {
     "net": "https://rdap.verisign.com/net/v1/",
     "org": "https://rdap.publicinterestregistry.org/rdap/",
     "bet": "https://rdap.nic.bet/",
+    "vip": "https://rdap.nic.vip/",
+    "biz": "https://rdap.nic.biz/",
 }
 
 _rdap_map = None  # кэш: tld -> базовый RDAP URL
@@ -153,7 +158,9 @@ def check_domain(domain, retries=MAX_RETRIES):
 
 @app.route("/")
 def index():
-    return render_template("index.html", default_tlds=DEFAULT_TLDS)
+    return render_template(
+        "index.html", default_tlds=DEFAULT_TLDS, prechecked_tlds=PRECHECKED_TLDS
+    )
 
 
 @app.route("/api/config")
@@ -162,6 +169,7 @@ def config():
         {
             "keys_configured": bool(API_KEY and SECRET_KEY),
             "tlds": DEFAULT_TLDS,
+            "prechecked": PRECHECKED_TLDS,
         }
     )
 
